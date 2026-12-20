@@ -58,7 +58,7 @@ final class PinView: NSView {
     private let goButton = PinView.button("macwindow.and.cursorarrow", "Go to the original window")
     private let closeButton = PinView.button("xmark", "Close pin")
     private let badge = PinView.pill("Paused")
-    private let hint = PinView.pill("Protected video shows black in captures")
+    private let hint = PinView.pill("Copy-protected video stays black here, as in any screen capture")
     private let clickBadge = PinView.pill("Click-through")
     private var hintShownOnce = false
     private var hintFlash = false
@@ -79,7 +79,7 @@ final class PinView: NSView {
                 hintShownOnce = true
                 hintFlash = true
                 NSAccessibility.post(element: self, notification: .announcementRequested,
-                                     userInfo: [.announcement: "Protected video shows black in captures", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                                     userInfo: [.announcement: "Copy-protected video stays black here, as in any screen capture", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.hintFlash = false; self?.updateBadges() }
             }
             updateBadges()
@@ -124,7 +124,7 @@ final class PinView: NSView {
         toolbar.wantsLayer = true
         toolbar.layer?.cornerRadius = 9
         toolbar.layer?.masksToBounds = true
-        toolbar.layer?.backgroundColor = NSColor(white: 0, alpha: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0.9 : 0.55).cgColor
+        applyToolbarBacking()
         toolbar.alphaValue = 0
         toolbar.isHidden = true
         toolbar.setAccessibilityElement(true)
@@ -166,7 +166,7 @@ final class PinView: NSView {
         badge.toolTip = "Paused: the window is minimized, hidden or on another Space. The last frame stays until it’s back."
         badge.setAccessibilityHelp(badge.toolTip)
         hint.alphaValue = 0
-        hint.toolTip = "Movies and shows with copy protection (DRM) appear black in every screen capture, by design."
+        hint.toolTip = "Movies and shows with copy protection (DRM) appear black in every screen capture."
         clickBadge.alphaValue = 0
         clickBadge.setAccessibilityElement(false)
         addSubview(badge)
@@ -190,11 +190,37 @@ final class PinView: NSView {
             NSAccessibilityCustomAction(name: "Crop") { [weak self] in self?.delegate?.pinViewStartCrop(); return true },
             NSAccessibilityCustomAction(name: "Toggle click-through") { [weak self] in self?.delegate?.pinViewToggleClickThrough(); return true },
             NSAccessibilityCustomAction(name: "Go to original window") { [weak self] in self?.delegate?.pinViewGoToOriginal(); return true },
+            NSAccessibilityCustomAction(name: "More opaque") { [weak self] in self?.delegate?.pinViewScrolledOpacity(by: 0.1); return true },
+            NSAccessibilityCustomAction(name: "More see-through") { [weak self] in self?.delegate?.pinViewScrolledOpacity(by: -0.1); return true },
+            NSAccessibilityCustomAction(name: "Bigger") { [weak self] in self?.resizeBy(1.2); return true },
+            NSAccessibilityCustomAction(name: "Smaller") { [weak self] in self?.resizeBy(1 / 1.2); return true },
+            NSAccessibilityCustomAction(name: "Show whole window") { [weak self] in self?.delegate?.pinViewResetCrop(); return true },
             NSAccessibilityCustomAction(name: "Close pin") { [weak self] in self?.delegate?.pinViewClose(); return true },
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard displayOptionsObserver == nil, window != nil else { return }
+        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyToolbarBacking() }
+        }
+    }
+
+    /// Solid enough to read over any picture; fully solid with Reduce Transparency (re-read when it changes).
+    private func applyToolbarBacking() {
+        toolbar.layer?.backgroundColor = NSColor(white: 0, alpha: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0.92 : 0.6).cgColor
+    }
+
+    private func resizeBy(_ k: CGFloat) {
+        guard let w = window else { return }
+        delegate?.pinViewResized(to: CGSize(width: w.frame.width * k, height: w.frame.height * k))
+    }
 
     // MARK: Layout
 
@@ -270,6 +296,7 @@ final class PinView: NSView {
             ctx.duration = 0.2
             clickBadge.animator().alphaValue = on ? 0.85 : 0
         }
+        clickBadge.isHidden = !on
         needsLayout = true
     }
 
@@ -283,6 +310,9 @@ final class PinView: NSView {
         }
         badge.setAccessibilityElement(paused)
         hint.setAccessibilityElement(hintVisible)
+        // Invisible pills must not take clicks meant for the pin.
+        badge.isHidden = !paused
+        hint.isHidden = !hintVisible
         needsLayout = true
     }
 
@@ -492,7 +522,7 @@ final class ResizeGrip: NSView {
         if #available(macOS 15.0, *) {
             addCursorRect(bounds, cursor: .frameResize(position: .bottomRight, directions: .all))
         } else {
-            addCursorRect(bounds, cursor: .crosshair)
+            addCursorRect(bounds, cursor: .arrow)
         }
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -535,6 +565,7 @@ final class CropOverlay: NSView {
         appearance = NSAppearance(named: .darkAqua)
         let reset = NSButton(title: "Show Whole Window", target: self, action: #selector(reset))
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
+        doneButton.title = "Apply Crop"
         let done = doneButton
         done.target = self
         done.action = #selector(self.done)

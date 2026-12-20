@@ -31,7 +31,7 @@ and never injects code.
   Window, Pick Window, Hide/Show All, Turn Off Click-Through (when any), Close All, Settings, Check for Updates, Quit.
 - **Settings**: hotkeys on/off, default opacity, default show over full screen (off), frame rate, restore pins at
   launch (off), launch at login (SMAppService), automatic update check, permission status.
-- **First run**: a small welcome on a normal desktop (waits if a full-screen app is in front) with one **Pin a Window**
+- **First run**: a small welcome on a normal desktop (waits if a full-screen app is in front) with one **Allow Screen Recording…**
   button; Screen Recording is asked in context with a one-line reason; denial path with **Open System Settings** and
   **Reopen Overpin**. Once allowed, the welcome lists windows to pin.
 - **Signature moment**: the pin lifts off the window with a short spring and a soft accent glow. Reduce Motion turns

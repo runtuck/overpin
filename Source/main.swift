@@ -121,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         statusItem.button?.image = StatusIcon.image(active: active, dot: updater.updateAvailable != nil)
         statusItem.button?.title = flashText.map { " " + $0 } ?? ""
         var tip = active ? "Overpin: \(pins.pins.count) pin\(pins.pins.count == 1 ? "" : "s")" : "Overpin"
-        if let v = updater.updateAvailable { tip += " · version \(v.description) is available" }
+        if let v = updater.updateAvailable { tip += " · Overpin \(v.description) is available" }
         statusItem.button?.toolTip = tip
         statusItem.button?.setAccessibilityValue(active ? "\(pins.pins.count) pinned" : nil)
     }
@@ -179,8 +179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(.separator())
 
         let pinFront = item("Pin Front Window", symbol: "pin") { [weak self] in self?.pins.pinFrontWindow() }
-        pinFront.keyEquivalent = "p"
-        pinFront.keyEquivalentModifierMask = [.control, .option]
+        if store.settings.pinHotkey {
+            pinFront.keyEquivalent = "p"
+            pinFront.keyEquivalentModifierMask = [.control, .option]
+        }
         pinFront.isEnabled = PinLimits.canAdd(current: pins.pins.count)
         menu.addItem(pinFront)
         let pick = NSMenuItem(title: "Pick Window", action: nil, keyEquivalent: "")
@@ -203,8 +205,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(hide)
         if pins.anyClickThrough {
             let off = item("Turn Off Click-Through", symbol: "cursorarrow") { [weak self] in self?.pins.clickThroughOffAll() }
-            off.keyEquivalent = "p"
-            off.keyEquivalentModifierMask = [.control, .option, .shift]
+            if store.settings.clickThroughHotkey {
+                off.keyEquivalent = "p"
+                off.keyEquivalentModifierMask = [.control, .option, .shift]
+            }
             menu.addItem(off)
         }
         let closeAll = item("Close All Pins", symbol: "xmark.circle") { [weak self] in self?.pins.closeAll() }
@@ -323,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func showWhenNotFullScreen(_ mode: SettingsState.Mode) {
         if !WindowRules.frontIsFullScreen() { showWindow(mode); return }
         if mode == .settings { flash("Settings opens when you leave full screen") }
+        if mode == .welcome { flash("Welcome opens when you leave full screen") }
         deferredMode = mode
         guard deferredWindow.isEmpty else { return }
         // Re-checked on a Space change or app switch, and once more a moment later (the front app can lag the switch).

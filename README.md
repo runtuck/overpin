@@ -2,7 +2,7 @@
 
 **Keep any window on top.** Watching a deploy, a video call, a game score or a timer while you work in something else? macOS has no "always on top". Overpin pins a live copy of any window above everything else, from the menu bar. Crop it to just the part you care about, make it see-through, or let clicks pass right through it.
 
-Free, open source, no account, nothing leaves your Mac.
+Free, open source, no account. Nothing about your windows leaves your Mac: the only network call is a daily update check to GitHub.
 
 ![A pinned, cropped deploy dashboard floating over a document window](docs/screenshot-hero.png)
 
@@ -32,11 +32,11 @@ xattr -dr com.apple.quarantine /Applications/Overpin.app
 
 A pin is a live copy of a window, so Overpin needs **Screen Recording**. It asks the first time you pin something, never before.
 
-1. Click **Pin a Window** in the welcome window (or press **⌃⌥P**). macOS shows its prompt.
+1. Click **Allow Screen Recording…** in the welcome window (or press **⌃⌥P**). macOS shows its prompt.
 2. Turn on **Overpin** in **System Settings > Privacy & Security > Screen & System Audio Recording**.
 3. If macOS asks, click **Quit & Reopen**.
 
-If you said no earlier, Overpin's explainer has an **Open System Settings** button that takes you straight there.
+If you said no earlier, the welcome window's **Open System Settings** button takes you straight there. Once it is allowed, the welcome window lists your windows: pick one to pin it.
 
 **The reminder:** on recent macOS versions, macOS asks from time to time (about once a month) whether Overpin may keep recording your screen. That prompt comes from macOS, not from Overpin. Click **Allow** to keep pinning.
 
@@ -59,7 +59,7 @@ Hover a pin for its toolbar:
 |---|---|
 | Opacity slider | 20 to 100%. Option-scroll over a pin does the same. |
 | Click-through | Clicks pass through the pin to the window underneath. Press **⌃⌥⇧P** (or use the menu) to turn it off again. |
-| Crop | Shows the whole window: drag over the part to keep, then press Return (Esc cancels, **Whole Window** resets). |
+| Crop | Shows the whole window: drag over the part to keep, then click **Apply Crop** or press Return (Esc cancels, **Show Whole Window** resets). |
 | Go to original | Brings the original window forward. |
 | Close | Closes the pin. The original window is never touched. |
 

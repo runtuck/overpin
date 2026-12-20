@@ -236,10 +236,10 @@ final class Pin: PinViewDelegate {
         manager?.pinsChanged()
     }
 
-    /// A hovered pin is drawn nearly opaque so the toolbar reads at any opacity, except right after an opacity change.
+    /// The pin is drawn at its opacity, hovered or not, so the slider always matches what you see.
     private func applyAlpha() {
         guard hasShown, panel.isVisible || panel.alphaValue > 0 else { return }
-        panel.alphaValue = hovering && previewing == nil && !clickThrough ? max(opacity, 0.92) : opacity
+        panel.alphaValue = opacity
     }
 
     func setClickThrough(_ on: Bool) {

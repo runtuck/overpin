@@ -204,7 +204,7 @@ enum Snapshot {
             $0.setOpacity(0.6); $0.setHover(true, animated: false)
         }
         pin("pin-clickthrough", image: DemoArt.image(.stream, size: NSSize(width: 960, height: 600)), size: NSSize(width: 400, height: 250), scale: scale) {
-            $0.setClickThrough(true); $0.setHover(true, animated: false)
+            $0.setClickThrough(true)
         }
         pin("pin-paused", image: DemoArt.image(.stream, size: NSSize(width: 960, height: 600)), size: NSSize(width: 400, height: 250), scale: scale) { $0.paused = true }
         pin("pin-black", image: blackImage(NSSize(width: 960, height: 540)), size: NSSize(width: 400, height: 225), scale: scale) {
@@ -215,7 +215,7 @@ enum Snapshot {
             $0.beginCrop(current: .full)
             $0.demoCrop(UnitRect(x: 0, y: 0.08, width: 1, height: 0.2))
         }
-        pin("pin-cropped", image: dashCrop, size: NSSize(width: 480, height: 115), scale: scale)
+        pin("pin-cropped", image: dashCrop, size: NSSize(width: 520, height: 66), scale: scale)
         pin("pin-timer", image: DemoArt.image(.timer, size: NSSize(width: 600, height: 300)), size: NSSize(width: 280, height: 140), scale: scale)
 
         // Windows: Settings, welcome, the Screen Recording explainer and the picker.
@@ -283,17 +283,17 @@ enum Snapshot {
         func chrome(_ name: String, _ sz: NSSize, _ configure: @escaping (PinView) -> Void) {
             pin(name, image: clear, size: sz, scale: 4, transparent: true, configure: configure)
         }
-        let wide = NSSize(width: 400, height: 250), dash = NSSize(width: 470, height: 298), strip = NSSize(width: 480, height: 115)
+        let wide = NSSize(width: 400, height: 250), dash = NSSize(width: 470, height: 298), strip = NSSize(width: 520, height: 66)
         chrome("chrome-wide-hover", wide) { $0.setHover(true, animated: false) }
         chrome("chrome-wide-hover-40", wide) { $0.setOpacity(0.4); $0.setHover(true, animated: false) }
-        chrome("chrome-wide-clickthrough", wide) { $0.setClickThrough(true); $0.setHover(true, animated: false) }
+        chrome("chrome-wide-clickthrough", wide) { $0.setClickThrough(true) }
         chrome("chrome-wide-paused", wide) { $0.paused = true }
         chrome("chrome-dash-hover", dash) { $0.setHover(true, animated: false) }
         chrome("chrome-dash-crop", dash) { $0.beginCrop(current: .full) }
         chrome("chrome-dash-crop-sel", dash) { $0.beginCrop(current: .full); $0.demoCrop(UnitRect(x: 0, y: 0.08, width: 1, height: 0.2)) }
         chrome("chrome-strip-hover", strip) { $0.setHover(true, animated: false) }
         chrome("chrome-strip-hover-40", strip) { $0.setOpacity(0.4); $0.setHover(true, animated: false) }
-        chrome("chrome-strip-clickthrough", strip) { $0.setClickThrough(true); $0.setHover(true, animated: false) }
+        chrome("chrome-strip-clickthrough", strip) { $0.setClickThrough(true) }
         for dark in [true] {
             render(MenuMock(pinsOpen: false), width: 300, dark: dark, scale: 4, to: dir.appendingPathComponent("menu.png"))
             render(MenuMock(pinsOpen: true), width: 560, dark: dark, scale: 4, to: dir.appendingPathComponent("menu-pin.png"))

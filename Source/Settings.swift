@@ -103,7 +103,7 @@ struct SettingsView: View {
                 Toggle(isOn: $store.file.app.clickThroughHotkey) { ShortcutLabel(text: "Turn off click-through on all pins", keys: Shortcuts.clickThroughOff.label) }
                 Text(state.clickThroughHotkeyTaken && store.settings.clickThroughHotkey
                      ? "Another app already uses \(Shortcuts.clickThroughOff.label)."
-                     : "Click-through pins let clicks pass to the window underneath, so you can’t hover them. This gets them back.")
+                     : "Click-through pins let clicks pass to the window underneath, so you can’t hover them. \(Shortcuts.clickThroughOff.label) turns click-through off on all pins.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Permissions") {
@@ -182,7 +182,7 @@ struct SettingsView: View {
             }
         case .checking: HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking…") }
         case .upToDate: Text("Overpin is up to date.").foregroundStyle(.secondary)
-        case .available(let v): Text("Version \(v.description) is available.")
+        case .available(let v): Text("Overpin \(v.description) is available.")
         case .downloading: HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Updating…") }
         case .failed(let m): Text(m).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -215,7 +215,7 @@ struct SettingsView: View {
                 }
             }
             if state.mode == .welcome {
-                WelcomeStep(symbol: "pin", text: "Press \(Shortcuts.pinFront.label) to pin the window in front of you. It floats above everything, live.")
+                WelcomeStep(symbol: "pin", text: store.settings.pinHotkey ? "Press \(Shortcuts.pinFront.label) to pin the window in front of you. It floats above everything, live." : "Choose Pin Front Window in the menu bar to pin the window in front of you. It floats above everything, live.")
                 WelcomeStep(symbol: "cursorarrow.rays", text: "Hover a pin for opacity, crop and click-through (or hold Option and scroll to fade it). Click it to jump to the original.")
                 WelcomeStep(symbol: "menubar.arrow.up.rectangle", text: "Everything else is in the pin icon in the menu bar.")
             }
@@ -245,6 +245,8 @@ struct SettingsView: View {
                 Text("To pin a window, Overpin needs Screen Recording. Frames stay in memory and are never recorded, saved or sent.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
+                    // Works even if macOS stays silent (it only prompts once; after a "no" it says nothing).
+                    Button("Open System Settings") { state.asked = true; ScreenPermission.openSettings() }
                     Spacer()
                     Button("Allow Screen Recording…") {
                         state.asked = true
@@ -262,7 +264,10 @@ struct SettingsView: View {
     private var picker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Pick a window to pin").font(.headline)
-            if pins.pickList.isEmpty {
+            if pins.pickList.isEmpty && !pins.pickListLoaded {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for windows…").foregroundStyle(.secondary) }
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
+            } else if pins.pickList.isEmpty {
                 Text("No other windows are open. Open one, or press \(Shortcuts.pinFront.label) later to pin the window in front.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
