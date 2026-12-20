@@ -8,7 +8,7 @@ import AppKit
 final class Pin: PinViewDelegate {
     let id = UUID()
     private(set) var source: WindowInfo
-    private let scWindow: SCWindow
+    private var scWindow: SCWindow
     private(set) var crop: UnitRect
     private(set) var opacity: Double
     private(set) var clickThrough = false
@@ -27,7 +27,14 @@ final class Pin: PinViewDelegate {
     private var hasShown = false
     private var placement: NSRect
     private var liftFrom: NSRect?
-    private var moveObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private var closed = false
+    private var misses = 0
+    private var restarting = false
+    private var lastRestart = Date.distantPast
+    private var lastScale: CGFloat = 0
+    private var hovering = false
+    private var previewing: DispatchWorkItem?
 
     var label: String { WindowFilter.label(source) }
     var windowSize: CGSize { source.frame.size }
@@ -58,27 +65,64 @@ final class Pin: PinViewDelegate {
         panel.alphaValue = 0
         panel.collectionBehavior = WindowRules.pinBehavior(showOverFullScreen: showOverFullScreen)
         panel.setAccessibilityLabel("Overpin: \(label)")
-        moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.manager?.pinsChanged() }
+        })
+        // Dragged to a display with another scale: capture at the new one (sharp on Retina, no waste on 1x).
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
+            observers.append(nc.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshCapture()
+                    self?.manager?.refreshVisibility()
+                }
+            })
         }
+        lastScale = Sources.scale(for: source.frame)
     }
 
     // MARK: Capture
 
     func start() async throws {
-        let cap = PinCapture(window: scWindow, settings: captureSettings(size: placement.size))
-        cap.onFrame = { [weak self] buffer in self?.frame(buffer) }
-        cap.onBlankStatus = { [weak self] blank in self?.blankStatus = blank; self?.updatePaused() }
-        cap.onLooksBlack = { [weak self] black in self?.view.looksBlack = black }
-        cap.onStopped = { [weak self] in self?.streamStopped() }
-        capture = cap
-        try await cap.start()
+        try await startStream(size: placement.size)
         // If no frame comes (a minimized window), show the pin anyway after a moment, Paused.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             guard let self, !self.hasShown, self.capture != nil else { return }
             self.state = .paused
             self.updatePaused()
             self.appear()
+        }
+    }
+
+    private func startStream(size: CGSize? = nil) async throws {
+        let cap = PinCapture(window: scWindow, settings: captureSettings(size: size))
+        cap.onFrame = { [weak self] buffer in self?.frame(buffer) }
+        cap.onBlankStatus = { [weak self] blank in self?.blankStatus = blank; self?.updatePaused() }
+        cap.onLooksBlack = { [weak self] black in self?.view.looksBlack = black }
+        cap.onStopped = { [weak self] in self?.streamStopped() }
+        capture = cap
+        do {
+            try await cap.start()
+        } catch {
+            if capture === cap { capture = nil }
+            throw error
+        }
+        if closed { cap.stop(); capture = nil; throw CancellationError() }
+        updatePaused()
+    }
+
+    /// The stream ended but the window is still there (macOS stopped it, sleep, a display change): start a new one
+    /// with a fresh window handle, at most every few seconds.
+    private func restartCapture() {
+        guard capture == nil, !restarting, !closed, Date().timeIntervalSince(lastRestart) > 3, ScreenPermission.granted else { return }
+        restarting = true
+        lastRestart = Date()
+        Task {
+            defer { restarting = false }
+            guard let all = try? await Sources.shareable(), !closed,
+                  let match = all.first(where: { $0.info.id == source.id }) else { return }
+            scWindow = match.window
+            try? await startStream()
         }
     }
 
@@ -91,7 +135,8 @@ final class Pin: PinViewDelegate {
         guard !hasShown else { return }
         hasShown = true
         manager?.applyVisibility(self)
-        guard panel.isVisible else { return }
+        // Hidden for now (full screen, Hide All): be ready at the right opacity when it shows.
+        guard panel.isVisible else { panel.alphaValue = opacity; liftFrom = nil; return }
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let from = liftFrom, !reduce, from.width > 20, from.height > 20 {
             // The signature moment: the pin lifts off the window with a short spring and a soft accent glow.
@@ -112,6 +157,7 @@ final class Pin: PinViewDelegate {
         }
         view.glowOnce(reduceMotion: reduce)
         liftFrom = nil
+        view.recheckHover()
     }
 
     func captureSettings(size: CGSize? = nil) -> CaptureSettings {
@@ -131,16 +177,21 @@ final class Pin: PinViewDelegate {
 
     private func streamStopped() {
         capture = nil
-        // The stream ends when its window closes; the watcher confirms and closes the pin. If the window is still
-        // there (macOS stopped the stream), keep the last frame, Paused.
-        if Sources.current(source.id) == nil { manager?.close(self) } else { state = .paused; updatePaused() }
+        // The stream ends when its window closes; the watcher confirms that and closes the pin. If the window is still
+        // there, the last frame stays, Paused, and the watcher starts a new stream.
+        updatePaused()
     }
 
     /// Called about once a second by the manager.
     func watch() {
         let now = Sources.current(source.id)
         let newState = SourceWatch.state(exists: now != nil, onScreen: now?.onScreen ?? false)
-        if newState == .closed { manager?.close(self); return }
+        if newState == .closed {
+            misses += 1
+            if misses >= SourceWatch.missesToClose { manager?.sourceClosed(self) }
+            return
+        }
+        misses = 0
         if let now {
             let resized = abs(now.frame.width - source.frame.width) > 0.5 || abs(now.frame.height - source.frame.height) > 0.5
             let title = now.title.isEmpty ? source.title : now.title
@@ -153,15 +204,20 @@ final class Pin: PinViewDelegate {
                 let size = PinGeometry.resize(CGSize(width: panel.frame.width, height: panel.frame.width / a), aspect: a, screen: visibleSize)
                 setSize(size)
             } else if resized {
+                if cropping { view.pictureAspect = aspect }
                 refreshCapture()
             }
+            let scale = Sources.scale(for: now.frame)
+            if scale != lastScale { lastScale = scale; refreshCapture() }
             view.label = label
         }
         if newState != state { state = newState; updatePaused() }
+        if capture == nil && newState == .live && hasShown { restartCapture() }
     }
 
     private func updatePaused() {
-        view.paused = state == .paused || blankStatus
+        // No stream means a frozen frame: say so rather than look live.
+        view.paused = state == .paused || blankStatus || (hasShown && capture == nil)
         view.setAccessibilityValue(view.paused ? "Paused" : nil)
     }
 
@@ -170,16 +226,28 @@ final class Pin: PinViewDelegate {
     func setOpacity(_ v: Double) {
         opacity = Opacity.clamp(v)
         view.setOpacity(opacity)
-        if hasShown { panel.alphaValue = opacity }
+        // While you change it, show the real opacity; then the hovered pin comes back up so its controls stay readable.
+        previewing?.cancel()
+        let end = DispatchWorkItem { [weak self] in self?.previewing = nil; self?.applyAlpha() }
+        previewing = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: end)
+        applyAlpha()
         refreshCapture()
         manager?.pinsChanged()
+    }
+
+    /// A hovered pin is drawn nearly opaque so the toolbar reads at any opacity, except right after an opacity change.
+    private func applyAlpha() {
+        guard hasShown, panel.isVisible || panel.alphaValue > 0 else { return }
+        panel.alphaValue = hovering && previewing == nil && !clickThrough ? max(opacity, 0.92) : opacity
     }
 
     func setClickThrough(_ on: Bool) {
         clickThrough = on
         panel.ignoresMouseEvents = on
         view.setClickThrough(on)
-        if on { view.setHover(false) }
+        if on { view.setHover(false) } else { view.recheckHover() }
+        applyAlpha()
         manager?.pinsChanged()
     }
 
@@ -214,6 +282,7 @@ final class Pin: PinViewDelegate {
         panel.allowsKey = true
         manager?.applyVisibility(self)
         panel.makeKey()
+        view.pictureAspect = aspect
         view.beginCrop(current: crop)
     }
 
@@ -222,7 +291,6 @@ final class Pin: PinViewDelegate {
         cropping = false
         view.endCrop()
         panel.allowsKey = false
-        panel.resignKey()
         panel.ignoresMouseEvents = clickThroughBeforeCrop
         if let new, new != cropBefore {
             crop = new.clamped
@@ -233,6 +301,7 @@ final class Pin: PinViewDelegate {
         }
         manager?.applyVisibility(self)
         manager?.pinsChanged()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.view.recheckHover() }
     }
 
     func resetCrop() {
@@ -247,10 +316,12 @@ final class Pin: PinViewDelegate {
     }
 
     func stop() {
+        closed = true
         capture?.stop()
         capture = nil
-        if let moveObserver { NotificationCenter.default.removeObserver(moveObserver) }
-        moveObserver = nil
+        previewing?.cancel()
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers = []
     }
 
     func savedPin() -> SavedPin? {
@@ -266,7 +337,7 @@ final class Pin: PinViewDelegate {
     func pinViewScrolledOpacity(by delta: Double) { setOpacity(opacity + delta) }
     func pinViewToggleClickThrough() {
         setClickThrough(!clickThrough)
-        if clickThrough { manager?.flash?("Click-through on · \(Shortcuts.clickThroughOff.label) turns it off") }
+        if clickThrough { manager?.flashClickThroughOn() }
     }
     func pinViewStartCrop() { startCrop() }
     func pinViewGoToOriginal() { goToOriginal() }
@@ -274,6 +345,7 @@ final class Pin: PinViewDelegate {
     func pinViewFinishCrop(_ crop: UnitRect?) { finishCrop(crop) }
     func pinViewResetCrop() { resetCrop() }
     func pinViewResized(to size: CGSize) { setSize(PinGeometry.resize(size, aspect: aspect, screen: visibleSize)) }
+    func pinViewHoverChanged(_ on: Bool) { hovering = on; applyAlpha() }
 
     // MARK: Screens
 
@@ -300,7 +372,11 @@ final class PinManager {
     /// Screen Recording is missing: explain it (on a normal desktop).
     @ObservationIgnored var needsPermission: (() -> Void)?
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var frontFullScreen = false
+    @ObservationIgnored private var fullScreenDisplays: [CGRect] = []
+    /// Saved pins whose windows weren't found at launch, or whose windows closed: kept for the next launch.
+    @ObservationIgnored private var unmatchedSaved: [SavedPin] = []
+    /// False until the first Pick Window list arrives (so the menu can say "Looking…" and then "No windows").
+    private(set) var pickListLoaded = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var pinning = false
 
@@ -330,7 +406,7 @@ final class PinManager {
         guard ScreenPermission.granted else { needsPermission?(); return }
         let front = WindowFilter.frontWindow(Sources.frontToBack(), frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                              ownPID: ProcessInfo.processInfo.processIdentifier)
-        guard let front else { flash?("No window to pin in front"); return }
+        guard let front else { flash?("No window in front to pin"); return }
         pin(windowID: front.id)
     }
 
@@ -341,8 +417,8 @@ final class PinManager {
             flash?("Already pinned")
             return
         }
-        guard PinLimits.canAdd(current: pins.count) else { flash?("Up to \(PinLimits.max) pins: close one first"); return }
-        guard !pinning else { return }
+        guard PinLimits.canAdd(current: pins.count) else { flash?("Up to \(PinLimits.max) pins. Close one to pin another."); return }
+        guard !pinning else { flash?("Still pinning the last window…"); return }
         pinning = true
         Task {
             defer { pinning = false }
@@ -366,24 +442,36 @@ final class PinManager {
             try await pin.start()
             pinsChanged()
         } catch {
+            // Closed while it was starting: nothing to report.
+            guard pins.contains(where: { $0 === pin }) else { return }
             pin.stop()
             pins.removeAll { $0 === pin }
+            if pins.isEmpty { stopTimer() }
             flash?("Couldn’t capture that window")
         }
     }
 
     /// Fetches the windows for Pick Window (other apps' normal windows; never Overpin's own).
     func refreshPickList() {
-        guard ScreenPermission.granted else { pickList = []; return }
+        guard ScreenPermission.granted else { pickList = []; pickListLoaded = true; return }
+        pickListLoaded = false
         Task {
-            guard let all = try? await Sources.shareable() else { return }
+            guard let all = try? await Sources.shareable() else { pickList = []; pickListLoaded = true; return }
             let pickable = WindowFilter.pickable(all.map(\.info), ownBundleID: Bundle.main.bundleIdentifier, ownPID: ProcessInfo.processInfo.processIdentifier)
             pickWindows = Dictionary(all.map { ($0.info.id, $0.window) }, uniquingKeysWith: { a, _ in a })
             pickList = pickable
+            pickListLoaded = true
         }
     }
 
     // MARK: Closing, hiding
+
+    /// Its window closed: the pin fades out, but with Restore pins at launch on it is kept for next time (apps often
+    /// quit before Overpin at logout).
+    func sourceClosed(_ pin: Pin) {
+        if store.settings.restorePins, let s = pin.savedPin(), !unmatchedSaved.contains(s) { unmatchedSaved.append(s) }
+        close(pin)
+    }
 
     func close(_ pin: Pin, animated: Bool = true) {
         guard pins.contains(where: { $0 === pin }) else { return }
@@ -422,16 +510,24 @@ final class PinManager {
         flash?(had ? "Click-through off" : "No pins are click-through")
     }
 
+    /// How to get clicks back, said the way that works with the current settings.
+    func flashClickThroughOn() {
+        flash?(store.settings.clickThroughHotkey ? "Click-through on · \(Shortcuts.clickThroughOff.label) turns it off"
+                                                 : "Click-through on · turn it off from the menu bar")
+    }
+
     // MARK: Visibility and capture
 
     func refreshVisibility() {
-        frontFullScreen = WindowRules.frontIsFullScreen()
+        fullScreenDisplays = WindowRules.fullScreenDisplays()
         for p in pins { applyVisibility(p) }
     }
 
     func applyVisibility(_ pin: Pin) {
+        let primary = NSScreen.screens.first?.frame.height ?? 0
+        let onFullScreen = Visibility.onFullScreenDisplay(PinGeometry.flip(pin.panel.frame, primaryHeight: primary), fullScreenDisplays: fullScreenDisplays)
         let show = Visibility.shows(hiddenByUser: pin.hiddenByUser, allHidden: allHidden, showOverFullScreen: pin.showOverFullScreen,
-                                    frontIsFullScreen: frontFullScreen, cropping: pin.cropping)
+                                    frontIsFullScreen: onFullScreen, cropping: pin.cropping)
         let was = pin.panel.isVisible
         if show && !was {
             pin.panel.orderFrontRegardless()
@@ -450,7 +546,9 @@ final class PinManager {
                 let r = PinGeometry.keepOnScreen(f, visible: v)
                 if r != f { p.panel.setFrame(r, display: true) }
             }
+            p.refreshCapture()
         }
+        refreshVisibility()
     }
 
     private func startTimer() {
@@ -460,8 +558,7 @@ final class PinManager {
                 guard let self else { return }
                 for p in self.pins { p.watch() }
                 // Catches full-screen changes that send no notification (a window zoomed to full screen).
-                let fs = WindowRules.frontIsFullScreen()
-                if fs != self.frontFullScreen { self.refreshVisibility() }
+                if WindowRules.fullScreenDisplays() != self.fullScreenDisplays { self.refreshVisibility() }
             }
         }
         timer?.tolerance = 0.3
@@ -477,10 +574,14 @@ final class PinManager {
     /// Saves the pins for next launch, only while Restore pins at launch is on.
     func pinsChanged() {
         guard store.settings.restorePins else {
+            unmatchedSaved = []
             if !store.settings.savedPins.isEmpty { store.settings.savedPins = [] }
             return
         }
-        let saved = pins.compactMap { $0.savedPin() }
+        let live = pins.compactMap { $0.savedPin() }
+        // A pin open again for one of the kept entries replaces it.
+        unmatchedSaved.removeAll { s in pins.contains { $0.source.bundleID == s.bundleID && $0.source.title == s.title } }
+        let saved = Array((live + unmatchedSaved).prefix(PinLimits.max))
         if saved != store.settings.savedPins { store.settings.savedPins = saved }
     }
 
@@ -491,16 +592,18 @@ final class PinManager {
             guard let all = try? await Sources.shareable() else { return }
             let candidates = all.filter { $0.info.layer == 0 }
             var used = Set<UInt32>()
+            var missing: [SavedPin] = []
             for s in saved {
                 let pool = candidates.filter { !used.contains($0.info.id) }
                 guard let info = WindowFilter.match(bundleID: s.bundleID, title: s.title, in: pool.map(\.info)),
-                      let w = pool.first(where: { $0.info.id == info.id })?.window else { continue }
+                      let w = pool.first(where: { $0.info.id == info.id })?.window else { missing.append(s); continue }
                 used.insert(info.id)
                 await add(info: info, window: w, crop: s.crop, opacity: s.opacity, showOverFullScreen: s.showOverFullScreen, frame: s.frame)
             }
-            // Keep pins whose windows weren't found, for the next launch.
-            let missing = saved.filter { s in !pins.contains { $0.source.bundleID == s.bundleID && $0.source.title == s.title } }
-            store.settings.savedPins = Array((pins.compactMap { $0.savedPin() } + missing).prefix(PinLimits.max))
+            // Keep pins whose windows weren't found, for the next launch (only if Restore is still on).
+            guard store.settings.restorePins else { return }
+            unmatchedSaved = missing
+            pinsChanged()
         }
     }
 

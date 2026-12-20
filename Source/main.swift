@@ -18,11 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var hotkeys: Hotkeys!
     private var hotkeyWanted: (Bool, Bool)?
     private var signalSources: [DispatchSourceSignal] = []
-    private var deferredWindow: NSObjectProtocol?
+    private var deferredWindow: [NSObjectProtocol] = []
     private var flashWork: DispatchWorkItem?
     private var flashText: String?
     private var windowTimer: Timer?
     private var lastUpdateState: Updater.State = .idle
+    private var pickMenuOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -67,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow(.settings)
+        showWhenNotFullScreen(.settings)
         return false
     }
 
@@ -78,6 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             _ = store.settings.clickThroughHotkey
             _ = store.settings.frameRate
             _ = pins.pins.count
+            _ = pins.pickListLoaded
+            _ = pins.pickList
             _ = updater.state
         } onChange: { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.changed(); self?.observe() } }
@@ -109,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         lastUpdateState = updater.state
         updateStatusItem()
+        // The Pick Window list arrives a moment after the submenu opens: fill it in place.
+        if pickMenuOpen { buildPickMenu() }
     }
 
     private func updateStatusItem() {
@@ -124,23 +129,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// A few words next to the menu bar icon for a moment.
     func flash(_ text: String) {
         flashWork?.cancel()
+        // Longer for messages that tell you how to undo something.
+        let seconds: Double = text.contains("·") || text.count > 32 ? 4 : 2.5
         flashText = text
         updateStatusItem()
         NSAccessibility.post(element: statusItem.button as Any, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flashText = nil; self?.updateStatusItem() } }
         flashWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     // MARK: Menu
 
+    // The window list (ScreenCaptureKit) is only read when you open Pick Window, never on every menu open.
     func menuWillOpen(_ menu: NSMenu) {
-        if menu === self.menu { pins.refreshPickList() }
+        if menu === pickMenu { pickMenuOpen = true }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === pickMenu { pickMenuOpen = false }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === pickMenu { buildPickMenu(); return }
+        if menu === pickMenu { pins.refreshPickList(); buildPickMenu(); return }
         guard menu === self.menu else { return }
         menu.removeAllItems()
 
@@ -177,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         pick.isEnabled = PinLimits.canAdd(current: pins.pins.count)
         menu.addItem(pick)
         if !PinLimits.canAdd(current: pins.pins.count) {
-            let full = NSMenuItem(title: "Up to \(PinLimits.max) pins: close one to pin another", action: nil, keyEquivalent: "")
+            let full = NSMenuItem(title: "Up to \(PinLimits.max) pins. Close one to pin another.", action: nil, keyEquivalent: "")
             full.isEnabled = false
             menu.addItem(full)
         }
@@ -200,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(closeAll)
         menu.addItem(.separator())
 
-        let settings = item("Settings…", symbol: "gearshape") { [weak self] in self?.showWindow(.settings) }
+        let settings = item("Settings…", symbol: "gearshape") { [weak self] in self?.showWhenNotFullScreen(.settings) }
         settings.keyEquivalent = ","
         menu.addItem(settings)
         let check = item(updater.state == .checking ? "Checking for Updates…" : "Check for Updates…", symbol: "arrow.triangle.2.circlepath") { [weak self] in
@@ -222,9 +234,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if p.hiddenByUser { flags.append("Hidden") }
         if p.clickThrough { flags.append("Click-through") }
         if !flags.isEmpty {
-            i.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+            i.title = "\(title) (\(flags.joined(separator: ", ")))"
             i.toolTip = flags.joined(separator: " · ")
-            i.title = "\(title)  (\(flags.joined(separator: ", ")))"
         }
         let sub = NSMenu()
         sub.autoenablesItems = false
@@ -248,6 +259,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             o.state = Opacity.percent(p.opacity) == v ? .on : .off
             om.addItem(o)
         }
+        om.addItem(.separator())
+        let tip = NSMenuItem(title: "Tip: hold Option and scroll over a pin", action: nil, keyEquivalent: "")
+        tip.isEnabled = false
+        om.addItem(tip)
         opacity.submenu = om
         sub.addItem(opacity)
         sub.addItem(.separator())
@@ -272,14 +287,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         let list = pins.pickList
         if list.isEmpty {
-            let none = NSMenuItem(title: "Looking for windows…", action: nil, keyEquivalent: "")
+            let none = NSMenuItem(title: pins.pickListLoaded ? "No windows to pin" : "Looking for windows…", action: nil, keyEquivalent: "")
             none.isEnabled = false
             pickMenu.addItem(none)
-            // The list arrives a moment after the menu opens; rebuild when it does.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, !self.pins.pickList.isEmpty else { return }
-                self.buildPickMenu()
-            }
             return
         }
         let pinned = Set(pins.pins.map { $0.source.id })
@@ -306,22 +316,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func askForPermission() {
         settingsState.asked = false
         showWhenNotFullScreen(.permission)
-        if WindowRules.frontIsFullScreen() { flash("Overpin needs Screen Recording: see Settings") }
+        if WindowRules.frontIsFullScreen() { flash("Overpin needs Screen Recording. Leave full screen to allow it.") }
     }
 
     /// Overpin's own windows never open over a full-screen app: they wait until you're back on a desktop.
     private func showWhenNotFullScreen(_ mode: SettingsState.Mode) {
         if !WindowRules.frontIsFullScreen() { showWindow(mode); return }
-        if let token = deferredWindow { NSWorkspace.shared.notificationCenter.removeObserver(token) }
-        deferredWindow = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
-                                                                           object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !WindowRules.frontIsFullScreen() else { return }
-                if let token = self.deferredWindow { NSWorkspace.shared.notificationCenter.removeObserver(token) }
-                self.deferredWindow = nil
-                self.showWindow(mode)
-            }
+        if mode == .settings { flash("Settings opens when you leave full screen") }
+        deferredMode = mode
+        guard deferredWindow.isEmpty else { return }
+        // Re-checked on a Space change or app switch, and once more a moment later (the front app can lag the switch).
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            deferredWindow.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.tryDeferred()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.tryDeferred() }
+                }
+            })
         }
+    }
+
+    private var deferredMode: SettingsState.Mode?
+
+    private func tryDeferred() {
+        guard let mode = deferredMode, !WindowRules.frontIsFullScreen() else { return }
+        for token in deferredWindow { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        deferredWindow = []
+        deferredMode = nil
+        showWindow(mode)
     }
 
     func showWindow(_ mode: SettingsState.Mode) {

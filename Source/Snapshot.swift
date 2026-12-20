@@ -255,6 +255,53 @@ enum Snapshot {
 
         hero(scale: scale)
         print("snapshots in \(out.path)")
+        if let v = ProcessInfo.processInfo.environment["OVERPIN_VIDEO_DIR"] { videoFrames(to: URL(fileURLWithPath: v, isDirectory: true)) }
+    }
+
+    /// Assets for the release video: live-looking window frames, and the real pin chrome (toolbar, badges, crop
+    /// overlay) rendered over a transparent frame at 4x, to lay over those frames.
+    static func videoFrames(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let saved = out
+        out = dir
+        defer { out = saved }
+        let size = NSSize(width: 1200, height: 760)
+        for (i, p) in stride(from: 0.50, through: 1.0001, by: 0.02).enumerated() {
+            write(DemoArt.image(.dashboard, size: size, progress: CGFloat(p)), scale: 2, to: dir.appendingPathComponent(String(format: "dash-%02d.png", i)))
+        }
+        for i in 0 ..< 16 {
+            write(DemoArt.image(.stream, size: NSSize(width: 960, height: 600), progress: CGFloat(i) / 16), scale: 2, to: dir.appendingPathComponent(String(format: "stream-%02d.png", i)))
+        }
+        for i in 0 ..< 10 {
+            write(DemoArt.image(.timer, size: NSSize(width: 600, height: 300), progress: 0.3 + CGFloat(i) * 0.0007), scale: 2, to: dir.appendingPathComponent(String(format: "timer-%02d.png", i)))
+        }
+        write(DemoArt.image(.call, size: NSSize(width: 960, height: 600)), scale: 2, to: dir.appendingPathComponent("call.png"))
+        write(DemoArt.image(.notes, size: NSSize(width: 1500, height: 900)), scale: 2, to: dir.appendingPathComponent("notes.png"))
+        for k in DemoArt.Kind.allCases { write(DemoArt.appIcon(k, size: 256), to: dir.appendingPathComponent("icon-\(k.rawValue).png")) }
+
+        let clear = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { _ in true }
+        func chrome(_ name: String, _ sz: NSSize, _ configure: @escaping (PinView) -> Void) {
+            pin(name, image: clear, size: sz, scale: 4, transparent: true, configure: configure)
+        }
+        let wide = NSSize(width: 400, height: 250), dash = NSSize(width: 470, height: 298), strip = NSSize(width: 480, height: 115)
+        chrome("chrome-wide-hover", wide) { $0.setHover(true, animated: false) }
+        chrome("chrome-wide-hover-40", wide) { $0.setOpacity(0.4); $0.setHover(true, animated: false) }
+        chrome("chrome-wide-clickthrough", wide) { $0.setClickThrough(true); $0.setHover(true, animated: false) }
+        chrome("chrome-wide-paused", wide) { $0.paused = true }
+        chrome("chrome-dash-hover", dash) { $0.setHover(true, animated: false) }
+        chrome("chrome-dash-crop", dash) { $0.beginCrop(current: .full) }
+        chrome("chrome-dash-crop-sel", dash) { $0.beginCrop(current: .full); $0.demoCrop(UnitRect(x: 0, y: 0.08, width: 1, height: 0.2)) }
+        chrome("chrome-strip-hover", strip) { $0.setHover(true, animated: false) }
+        chrome("chrome-strip-hover-40", strip) { $0.setOpacity(0.4); $0.setHover(true, animated: false) }
+        chrome("chrome-strip-clickthrough", strip) { $0.setClickThrough(true); $0.setHover(true, animated: false) }
+        for dark in [true] {
+            render(MenuMock(pinsOpen: false), width: 300, dark: dark, scale: 4, to: dir.appendingPathComponent("menu.png"))
+            render(MenuMock(pinsOpen: true), width: 560, dark: dark, scale: 4, to: dir.appendingPathComponent("menu-pin.png"))
+            render(PickMock(), width: 620, dark: dark, scale: 4, to: dir.appendingPathComponent("menu-pick.png"))
+        }
+        write(StatusIcon.image(active: false, dot: false), scale: 8, to: dir.appendingPathComponent("status.png"))
+        write(StatusIcon.image(active: true, dot: false), scale: 8, to: dir.appendingPathComponent("status-active.png"))
+        print("video frames in \(dir.path)")
     }
 
     static func crop(_ image: NSImage, _ u: UnitRect) -> NSImage {
@@ -268,8 +315,8 @@ enum Snapshot {
     }
 
     /// Renders a real PinView (layers included) with `image` as its frame.
-    static func pin(_ name: String, image: NSImage, size: NSSize, scale: CGFloat, configure: ((PinView) -> Void)? = nil) {
-        let pad: CGFloat = 40
+    static func pin(_ name: String, image: NSImage, size: NSSize, scale: CGFloat, transparent: Bool = false, configure: ((PinView) -> Void)? = nil) {
+        let pad: CGFloat = transparent ? 0 : 40
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: size.width + pad * 2, height: size.height + pad * 2),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isOpaque = false
@@ -283,14 +330,15 @@ enum Snapshot {
         view.setOpacity(1)
         container.addSubview(view)
         if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) { view.show(image: cg) }
+        if transparent { view.content.backgroundColor = NSColor.clear.cgColor }
         configure?(view)
         // A soft drop shadow like the panel's.
         container.layer?.shadowOpacity = 0
         view.layer?.shadowColor = NSColor.black.cgColor
-        view.layer?.shadowOpacity = 0.45
+        view.layer?.shadowOpacity = transparent ? 0 : 0.45
         view.layer?.shadowRadius = 16
         view.layer?.shadowOffset = CGSize(width: 0, height: -8)
-        view.layer?.opacity = Float(min(1, max(0.2, slider(view))))
+        if !transparent { view.layer?.opacity = Float(min(1, max(0.2, slider(view)))) }
         container.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         container.layoutSubtreeIfNeeded()
@@ -377,6 +425,36 @@ enum Snapshot {
         image.draw(in: NSRect(origin: .zero, size: size))
         NSGraphicsContext.restoreGraphicsState()
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// The menu with its Pick Window submenu open.
+struct PickMock: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 2) {
+            MenuMock(pinsOpen: false).fixedSize()
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(0 ..< DemoArt.windows.count, id: \.self) { i in
+                    HStack(spacing: 8) {
+                        Image(nsImage: DemoArt.appIcon(DemoArt.windows[i].0, size: 32)).resizable().frame(width: 16, height: 16)
+                        Text(WindowFilter.label(DemoArt.info(i))).lineLimit(1)
+                        Spacer(minLength: 8)
+                    }
+                    .font(.system(size: 13))
+                    .foregroundStyle(i == 0 ? Color.white : Color.primary)
+                    .padding(.horizontal, 9).padding(.vertical, 3.5)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(i == 0 ? Theme.accent : .clear))
+                    .padding(.horizontal, 5)
+                }
+            }
+            .padding(.vertical, 5)
+            .frame(width: 290)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .windowBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.15), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+            .padding(.top, 140)
+            .padding(.trailing, 16)
+        }
     }
 }
 

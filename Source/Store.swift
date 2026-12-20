@@ -95,18 +95,22 @@ final class Store {
     init(folder: URL = Store.defaultFolder) {
         url = folder.appendingPathComponent("settings.json")
         let exists = FileManager.default.fileExists(atPath: url.path)
-        if exists, (try? Data(contentsOf: url)) == nil {
+        // Never read a huge file into memory: anything this big isn't a settings file.
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        let tooBig = size > 1_000_000
+        if exists, !tooBig, (try? Data(contentsOf: url)) == nil {
             // Present but unreadable (permissions): never overwrite it, keep changes in memory only.
             file = SettingsFile()
             readOnly = true
             fileError = "Overpin can’t read its settings file, so changes won’t be saved this time."
-        } else if let data = try? Data(contentsOf: url) {
-            if data.count < 1_000_000, let decoded = try? JSONDecoder.overpin.decode(SettingsFile.self, from: data) {
+        } else if exists, let data = tooBig ? Data() : try? Data(contentsOf: url) {
+            if !tooBig, data.count < 1_000_000, let decoded = try? JSONDecoder.overpin.decode(SettingsFile.self, from: data) {
                 file = decoded
             } else {
                 // Keep the unreadable file for the user instead of overwriting it.
                 let backup = folder.appendingPathComponent("settings-unreadable-\(Int(Date().timeIntervalSince1970)).json")
                 try? FileManager.default.moveItem(at: url, to: backup)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
                 file = SettingsFile()
                 fileError = "Your settings file couldn’t be read, so Overpin started fresh. The old file is \(backup.lastPathComponent)."
             }

@@ -33,24 +33,27 @@ enum WindowRules {
         assert(window.collectionBehavior.intersection(forbidden).isEmpty)
     }
 
-    /// True while the app in front covers a whole display (a full-screen app in its own Space).
-    /// Uses window bounds only, which need no permission.
-    static func frontIsFullScreen() -> Bool {
+    /// The displays (top-left–origin bounds) that the app in front covers completely: a full-screen app in its own
+    /// Space. Uses window bounds only, which need no permission. A real full-screen window covers the menu bar area
+    /// too, so a window merely zoomed to fill the desktop does not count.
+    static func fullScreenDisplays() -> [CGRect] {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
-        else { return false }
+        else { return [] }
         let pid = app.processIdentifier
         var count: UInt32 = 0
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return false }
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return [] }
         let displays = ids.prefix(Int(count)).map { CGDisplayBounds($0) }
-        return list.contains { info in
+        let rects: [CGRect] = list.compactMap { info in
             guard (info[kCGWindowOwnerPID as String] as? Int32) == pid, (info[kCGWindowLayer as String] as? Int) == 0,
-                  let b = info[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
-            return displays.contains { d in
-                abs(rect.minX - d.minX) < 1 && abs(rect.minY - d.minY) < 1 && abs(rect.width - d.width) < 1 && abs(rect.height - d.height) < 1
-            }
+                  let b = info[kCGWindowBounds as String] as? [String: Any] else { return nil }
+            return CGRect(dictionaryRepresentation: b as CFDictionary)
+        }
+        return displays.filter { d in
+            rects.contains { r in abs(r.minX - d.minX) < 1 && abs(r.minY - d.minY) < 1 && abs(r.width - d.width) < 1 && abs(r.height - d.height) < 1 }
         }
     }
+
+    static func frontIsFullScreen() -> Bool { !fullScreenDisplays().isEmpty }
 }

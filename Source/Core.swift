@@ -76,10 +76,12 @@ enum PinGeometry {
     /// A new size for a pin resized to `proposed`, keeping `aspect` (width / height), between the minimum and the screen.
     static func resize(_ proposed: CGSize, aspect: CGFloat, screen: CGSize) -> CGSize {
         guard aspect > 0, aspect.isFinite else { return proposed }
+        // The shape always wins: a very wide or tall picture may go under the minimum on its short side.
         var w = max(minSize.width, min(proposed.width, screen.width))
         var h = w / aspect
+        if h < minSize.height { h = minSize.height; w = h * aspect }
+        if w > screen.width { w = screen.width; h = w / aspect }
         if h > screen.height { h = screen.height; w = h * aspect }
-        if h < minSize.height && w < screen.width { h = minSize.height; w = min(screen.width, h * aspect) }
         return CGSize(width: w.rounded(), height: h.rounded())
     }
 
@@ -91,9 +93,10 @@ enum PinGeometry {
         return keepOnScreen(CGRect(origin: origin, size: size), visible: visible)
     }
 
-    /// Moves (never resizes, unless it is bigger than the screen) a frame so it is fully inside `visible`.
+    /// Moves a frame so it is fully inside `visible`. A frame bigger than the screen is scaled down, keeping its shape.
     static func keepOnScreen(_ frame: CGRect, visible: CGRect) -> CGRect {
-        let w = min(frame.width, visible.width), h = min(frame.height, visible.height)
+        let s = min(1, frame.width > 0 ? visible.width / frame.width : 1, frame.height > 0 ? visible.height / frame.height : 1)
+        let w = s < 1 ? (frame.width * s).rounded(.down) : frame.width, h = s < 1 ? (frame.height * s).rounded(.down) : frame.height
         let x = min(max(frame.minX, visible.minX), visible.maxX - w)
         let y = min(max(frame.minY, visible.minY), visible.maxY - h)
         return CGRect(x: x, y: y, width: w, height: h)
@@ -106,6 +109,17 @@ enum PinGeometry {
         let s = min(1, maxW > 0 ? maxW / max(1, wantW) : 1, maxH > 0 ? maxH / max(1, wantH) : 1)
         func even(_ v: CGFloat) -> Int { max(2, Int((v * s).rounded()) & ~1) }
         return (even(wantW), even(wantH))
+    }
+
+    /// Where a picture of `aspect` (width / height) is drawn inside `bounds` when scaled to fit, centred (letterboxed).
+    static func aspectFit(_ aspect: CGFloat, in bounds: CGRect) -> CGRect {
+        guard aspect > 0, aspect.isFinite, bounds.width > 0, bounds.height > 0 else { return bounds }
+        if bounds.width / bounds.height > aspect {
+            let w = bounds.height * aspect
+            return CGRect(x: bounds.minX + (bounds.width - w) / 2, y: bounds.minY, width: w, height: bounds.height)
+        }
+        let h = bounds.width / aspect
+        return CGRect(x: bounds.minX, y: bounds.minY + (bounds.height - h) / 2, width: bounds.width, height: h)
     }
 
     /// Converts a top-left–origin rectangle (CoreGraphics window bounds) into AppKit's bottom-left screen space,
@@ -174,6 +188,13 @@ enum Visibility {
         if frontIsFullScreen && !showOverFullScreen { return false }
         return true
     }
+
+    /// Whether a pin (top-left–origin screen rectangle) sits on one of the displays a full-screen app covers.
+    /// The rule is per display: a full-screen app on one display leaves pins on the others alone.
+    static func onFullScreenDisplay(_ pin: CGRect, fullScreenDisplays: [CGRect]) -> Bool {
+        let c = CGPoint(x: pin.midX, y: pin.midY)
+        return fullScreenDisplays.contains { $0.contains(c) }
+    }
 }
 
 // MARK: - Window list
@@ -222,10 +243,19 @@ enum WindowFilter {
         return "\(w.appName): \(t)"
     }
 
-    /// Finds a saved pin's window again at launch: same app, then exact title, then the only window of that app.
+    /// Finds a saved pin's window again at launch: same app, then exact title, then the one window whose title
+    /// contains the saved one (or the other way round, ignoring case), then the only window of that app.
     static func match(bundleID: String, title: String, in windows: [WindowInfo]) -> WindowInfo? {
         let same = windows.filter { $0.bundleID == bundleID }
         if let exact = same.first(where: { $0.title == title }) { return exact }
+        let t = title.lowercased()
+        if t.count >= 3 {
+            let near = same.filter { w in
+                let o = w.title.lowercased()
+                return o.count >= 3 && (o.contains(t) || t.contains(o))
+            }
+            if near.count == 1 { return near[0] }
+        }
         return same.count == 1 ? same[0] : nil
     }
 }
@@ -249,6 +279,9 @@ enum SourceWatch {
 
     /// True when sampled pixel brightness (0...1) says the capture is all black, which is what macOS gives for
     /// DRM-protected video. Needs a few samples, all very dark.
+    /// A pin closes only when its window is missing on two checks in a row (one failed window-list read is not enough).
+    static let missesToClose = 2
+
     static func looksBlank(_ samples: [Double]) -> Bool {
         samples.count >= 8 && samples.allSatisfy { $0 < 0.03 }
     }

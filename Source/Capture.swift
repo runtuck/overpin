@@ -3,6 +3,7 @@
 
 import AppKit
 import CoreMedia
+import os
 @preconcurrency import ScreenCaptureKit
 
 /// What a pin asks of its stream.
@@ -47,6 +48,7 @@ final class PinCapture {
     private var sink: FrameSink?
     private(set) var settings: CaptureSettings
     private var updating = false
+    private var started = false
     private var wanted: CaptureSettings?
 
     init(window: SCWindow, settings: CaptureSettings) {
@@ -63,20 +65,38 @@ final class PinCapture {
         try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
         self.sink = sink
         self.stream = stream
-        try await stream.startCapture()
+        do {
+            try await stream.startCapture()
+        } catch {
+            if self.stream === stream { self.stream = nil; self.sink = nil }
+            throw error
+        }
+        // Closed while starting: stop() already let go of the stream, so stop it here, or it would run on unseen.
+        guard self.stream === stream else {
+            sink.stopped = true
+            try? await stream.stopCapture()
+            throw CancellationError()
+        }
+        started = true
+        if let w = wanted { wanted = nil; update(w) }
     }
 
     /// Applies new settings; changes that arrive while one is applied are coalesced.
     func update(_ new: CaptureSettings) {
         guard new != settings || wanted != nil else { return }
         wanted = new
-        guard !updating, let stream else { return }
+        // Changes wait until the stream has started; start() applies the latest one.
+        guard started, !updating, let stream else { return }
         updating = true
         Task {
-            while let next = self.wanted {
+            while let next = self.wanted, self.stream === stream {
                 self.wanted = nil
-                try? await stream.updateConfiguration(next.configuration)
-                self.settings = next
+                do {
+                    try await stream.updateConfiguration(next.configuration)
+                    self.settings = next   // only once it took, so a failed change is tried again next time
+                } catch {
+                    break
+                }
             }
             self.updating = false
         }
@@ -114,7 +134,12 @@ final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     private var lastBlank: Bool?
     private var lastBlack: Bool?
     private var frameCount = 0
-    nonisolated(unsafe) var stopped = false
+    private let stopFlag = OSAllocatedUnfairLock(initialState: false)
+    /// Set from the main thread when the pin lets go of the stream; read on `queue`.
+    var stopped: Bool {
+        get { stopFlag.withLock { $0 } }
+        set { stopFlag.withLock { $0 = newValue } }
+    }
 
     init(deliver: @escaping @Sendable (Event) -> Void) {
         self.deliver = deliver

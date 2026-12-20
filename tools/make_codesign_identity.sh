@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Creates Overpin's self-signed code-signing identity, once, outside the repo:
-#   ~/.config/runtuck/overpin-codesign/  (cert, key, a private keychain and its password)
+#   ~/.config/runtuck/overpin-codesign/  (the certificate, a private keychain holding the key, and its password)
 # Signing every release with the same certificate lets macOS keep Overpin's Screen Recording permission across updates
 # (an ad-hoc signature changes with every build). No admin password: the identity lives in its own keychain and is
 # never added to the system trust settings. Never commit anything from that folder.
@@ -33,4 +33,6 @@ security unlock-keychain -p "$pass" "$dir/signing.keychain-db"
 security import id.p12 -k "$dir/signing.keychain-db" -P "$pass" -T /usr/bin/codesign >/dev/null
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$dir/signing.keychain-db" >/dev/null
 security list-keychains -d user -s "${old[@]}"
+# The private key now lives only inside the keychain: remove the loose copies.
+rm -f key.pem id.p12 cert.cnf
 echo "Identity SHA-1: $(/usr/bin/openssl x509 -in cert.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"

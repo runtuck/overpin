@@ -106,14 +106,21 @@ enum AXRaise {
     static func goTo(_ w: WindowInfo) {
         guard let app = NSRunningApplication(processIdentifier: w.pid) else { return }
         app.unhide()
+        // Overpin is an accessory app and a pin never activates it, so hand activation over explicitly; macOS 14's
+        // cooperative activation may ignore a bare activate() from an app that isn't active.
+        NSApp.yieldActivation(to: app)
+        app.activate(from: NSRunningApplication.current, options: [])
         app.activate()
         guard trusted else { return }
         let axApp = AXUIElementCreateApplication(w.pid)
+        // A busy app must never stall the menu bar: give up on it after a quarter of a second.
+        AXUIElementSetMessagingTimeout(axApp, 0.25)
+        AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement] else { return }
-        let best = windows.min { score($0, w) < score($1, w) }
-        guard let target = best, score(target, w) < 5_200 else { return } // same title, or (without one) within 200 points
+        let scored = windows.prefix(50).map { ($0, score($0, w)) }
+        guard let (target, best) = scored.min(by: { $0.1 < $1.1 }), best < 5_200 else { return } // same title, or (without one) within 200 points
         AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
         AXUIElementPerformAction(target, kAXRaiseAction as CFString)

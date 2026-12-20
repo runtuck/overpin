@@ -18,6 +18,7 @@ protocol PinViewDelegate: AnyObject {
     func pinViewResetCrop()
     func pinViewResized(to size: CGSize)
     func pinViewScrolledOpacity(by delta: Double)
+    func pinViewHoverChanged(_ on: Bool)
 }
 
 final class PinPanel: NSPanel {
@@ -52,12 +53,15 @@ final class PinView: NSView {
     private let toolbar = NSVisualEffectView()
     private let slider = NSSlider()
     private let percent = NSTextField(labelWithString: "100%")
-    private let clickThroughButton = PinView.button("cursorarrow.rays", "Click-through: clicks pass to the window underneath")
+    private let clickThroughButton = PinView.button("cursorarrow.rays", "Click-through: clicks pass to the window underneath", toggle: true)
     private let cropButton = PinView.button("crop", "Crop the pin")
     private let goButton = PinView.button("macwindow.and.cursorarrow", "Go to the original window")
     private let closeButton = PinView.button("xmark", "Close pin")
     private let badge = PinView.pill("Paused")
-    private let hint = PinView.pill("Looks black? Protected video (DRM) shows black in any capture.")
+    private let hint = PinView.pill("Protected video shows black in captures")
+    private let clickBadge = PinView.pill("Click-through")
+    private var hintShownOnce = false
+    private var hintFlash = false
     private let grip = ResizeGrip()
     private let cropOverlay = CropOverlay()
     private var tracking: NSTrackingArea?
@@ -66,8 +70,23 @@ final class PinView: NSView {
     private var dragged = false
     private var lastBuffer: CVPixelBuffer?
 
-    var paused = false { didSet { updateBadges() } }
-    var looksBlack = false { didSet { updateBadges() } }
+    var paused = false { didSet { if paused != oldValue { updateBadges() } } }
+    var looksBlack = false {
+        didSet {
+            guard looksBlack != oldValue else { return }
+            if looksBlack && !hintShownOnce {
+                // Said once, for a few seconds, then only on hover.
+                hintShownOnce = true
+                hintFlash = true
+                NSAccessibility.post(element: self, notification: .announcementRequested,
+                                     userInfo: [.announcement: "Protected video shows black in captures", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.hintFlash = false; self?.updateBadges() }
+            }
+            updateBadges()
+        }
+    }
+    /// The aspect ratio of the picture while cropping (the whole window), to map the drag onto what is drawn.
+    var pictureAspect: CGFloat = 0 { didSet { cropOverlay.pictureAspect = pictureAspect } }
     var label = "" { didSet { setAccessibilityLabel("Pin of \(label)") } }
 
     override init(frame: NSRect) {
@@ -97,12 +116,17 @@ final class PinView: NSView {
         glow.opacity = 0
         layer?.addSublayer(glow)
 
+        // Always dark, with a solid backing, so it reads over any picture (Reduce Transparency makes it fully solid).
+        toolbar.appearance = NSAppearance(named: .darkAqua)
         toolbar.material = .hudWindow
         toolbar.blendingMode = .withinWindow
         toolbar.state = .active
         toolbar.wantsLayer = true
         toolbar.layer?.cornerRadius = 9
+        toolbar.layer?.masksToBounds = true
+        toolbar.layer?.backgroundColor = NSColor(white: 0, alpha: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 0.9 : 0.55).cgColor
         toolbar.alphaValue = 0
+        toolbar.isHidden = true
         toolbar.setAccessibilityElement(true)
         toolbar.setAccessibilityRole(.toolbar)
         toolbar.setAccessibilityLabel("Pin controls")
@@ -114,9 +138,9 @@ final class PinView: NSView {
         slider.target = self
         slider.action = #selector(sliderMoved)
         slider.setAccessibilityLabel("Opacity")
-        slider.toolTip = "Opacity"
+        slider.toolTip = "Opacity (or hold Option and scroll over the pin)"
         percent.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        percent.textColor = .secondaryLabelColor
+        percent.textColor = NSColor(white: 1, alpha: 0.8)
         percent.alignment = .right
         percent.setAccessibilityElement(false)
 
@@ -139,11 +163,18 @@ final class PinView: NSView {
         addSubview(toolbar)
 
         badge.alphaValue = 0
+        badge.toolTip = "Paused: the window is minimized, hidden or on another Space. The last frame stays until it’s back."
+        badge.setAccessibilityHelp(badge.toolTip)
         hint.alphaValue = 0
+        hint.toolTip = "Movies and shows with copy protection (DRM) appear black in every screen capture, by design."
+        clickBadge.alphaValue = 0
+        clickBadge.setAccessibilityElement(false)
         addSubview(badge)
         addSubview(hint)
+        addSubview(clickBadge)
 
         grip.alphaValue = 0
+        grip.isHidden = true
         grip.onDrag = { [weak self] size in self?.delegate?.pinViewResized(to: size) }
         addSubview(grip)
 
@@ -153,8 +184,14 @@ final class PinView: NSView {
         addSubview(cropOverlay)
 
         setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityHelp("Click to go to the original window. Hover for controls.")
+        setAccessibilityRole(.button)
+        setAccessibilityHelp("Press to go to the original window. More actions are in the actions menu.")
+        setAccessibilityCustomActions([
+            NSAccessibilityCustomAction(name: "Crop") { [weak self] in self?.delegate?.pinViewStartCrop(); return true },
+            NSAccessibilityCustomAction(name: "Toggle click-through") { [weak self] in self?.delegate?.pinViewToggleClickThrough(); return true },
+            NSAccessibilityCustomAction(name: "Go to original window") { [weak self] in self?.delegate?.pinViewGoToOriginal(); return true },
+            NSAccessibilityCustomAction(name: "Close pin") { [weak self] in self?.delegate?.pinViewClose(); return true },
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -168,15 +205,28 @@ final class PinView: NSView {
         content.frame = bounds
         glow.frame = bounds
         CATransaction.commit()
+        // Narrow pins get a shorter toolbar: no slider under 250 points (Option-scroll still works), and only
+        // Go and Close under 150 (crop and click-through are in the menu bar's pin menu).
+        let compact = bounds.width < 250, tiny = bounds.width < 150
+        slider.isHidden = compact
+        percent.isHidden = compact
+        clickThroughButton.isHidden = tiny
+        cropButton.isHidden = tiny
         let tbSize = toolbar.fittingSize
         let tbWidth = min(tbSize.width, bounds.width - 12)
         toolbar.frame = NSRect(x: (bounds.width - tbWidth) / 2, y: bounds.height - tbSize.height - 6, width: tbWidth, height: tbSize.height)
+        // Bottom-left, stacked: Click-through, then Paused above it; the DRM hint sits above both.
+        var y: CGFloat = 8
+        let c = clickBadge.fittingSize
+        clickBadge.frame = NSRect(x: 8, y: y, width: c.width, height: c.height)
+        if clickThrough { y += c.height + 6 }
         let b = badge.fittingSize
-        badge.frame = NSRect(x: 8, y: 8, width: b.width, height: b.height)
+        badge.frame = NSRect(x: 8, y: y, width: b.width, height: b.height)
+        if paused { y += b.height + 6 }
         let h = hint.fittingSize
-        let hw = min(h.width, bounds.width - 16)
-        hint.frame = NSRect(x: (bounds.width - hw) / 2, y: paused ? b.height + 14 : 8, width: hw, height: h.height)
-        grip.frame = NSRect(x: bounds.width - 18, y: 0, width: 18, height: 18)
+        let hw = min(h.width, bounds.width - 48)   // clear of the grip
+        hint.frame = NSRect(x: (bounds.width - hw) / 2, y: y, width: hw, height: h.height)
+        grip.frame = NSRect(x: bounds.width - 20, y: 0, width: 20, height: 20)
         cropOverlay.frame = bounds
     }
 
@@ -209,37 +259,75 @@ final class PinView: NSView {
         slider.setAccessibilityValueDescription("\(Opacity.percent(v)) percent")
     }
 
+    private(set) var clickThrough = false
+
     func setClickThrough(_ on: Bool) {
+        clickThrough = on
         clickThroughButton.contentTintColor = on ? accent : nil
-        clickThroughButton.setAccessibilityValue(on ? "on" : "off")
         clickThroughButton.state = on ? .on : .off
+        // A small, lasting reminder that clicks go through this pin.
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            clickBadge.animator().alphaValue = on ? 0.85 : 0
+        }
+        needsLayout = true
     }
+
+    private var hintVisible: Bool { looksBlack && !paused && (hovering || hintFlash) }
 
     private func updateBadges() {
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.2
             badge.animator().alphaValue = paused ? 1 : 0
-            hint.animator().alphaValue = looksBlack && hovering && !paused ? 1 : 0
+            hint.animator().alphaValue = hintVisible ? 1 : 0
         }
         badge.setAccessibilityElement(paused)
+        hint.setAccessibilityElement(hintVisible)
         needsLayout = true
     }
 
     /// Shows or hides the toolbar and grip (also for the snapshot build).
     func setHover(_ on: Bool, animated: Bool = true) {
-        hovering = on && cropOverlay.isHidden
+        let now = on && cropOverlay.isHidden
+        let changed = now != hovering
+        hovering = now
+        // Hidden controls are really hidden (never an invisible button that takes a click).
+        if hovering { toolbar.isHidden = false; grip.isHidden = false }
+        let show = hovering
         let apply = {
-            self.toolbar.animator().alphaValue = self.hovering ? 1 : 0
-            self.grip.animator().alphaValue = self.hovering ? 1 : 0
-            self.hint.animator().alphaValue = self.looksBlack && self.hovering && !self.paused ? 1 : 0
+            self.toolbar.animator().alphaValue = show ? 1 : 0
+            self.grip.animator().alphaValue = show ? 1 : 0
+            self.hint.animator().alphaValue = self.hintVisible ? 1 : 0
         }
         if animated {
-            NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.15; apply() }
+            NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.15; apply() },
+                                                 completionHandler: { [weak self] in MainActor.assumeIsolated { self?.hideControlsIfIdle() } })
         } else {
-            toolbar.alphaValue = hovering ? 1 : 0
-            grip.alphaValue = hovering ? 1 : 0
-            hint.alphaValue = looksBlack && hovering && !paused ? 1 : 0
+            toolbar.alphaValue = show ? 1 : 0
+            grip.alphaValue = show ? 1 : 0
+            hint.alphaValue = hintVisible ? 1 : 0
+            hideControlsIfIdle()
         }
+        if changed { delegate?.pinViewHoverChanged(hovering) }
+    }
+
+    private func hideControlsIfIdle() {
+        guard !hovering else { return }
+        toolbar.isHidden = true
+        grip.isHidden = true
+    }
+
+    /// Re-reads whether the pointer is over the pin (after a crop, click-through off, or a pin appearing under it).
+    func recheckHover() {
+        guard let w = window, !w.ignoresMouseEvents, w.isVisible else { setHover(false); return }
+        let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+        setHover(bounds.contains(p))
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let v = super.hitTest(point)
+        if !hovering, let v, v !== self, v.isDescendant(of: toolbar) || v === grip { return self }
+        return v
     }
 
     /// The lift-off: a soft accent glow that fades out.
@@ -274,6 +362,7 @@ final class PinView: NSView {
 
     func endCrop() {
         cropOverlay.isHidden = true
+        window?.makeFirstResponder(nil)
     }
 
     var isCropping: Bool { !cropOverlay.isHidden }
@@ -284,7 +373,10 @@ final class PinView: NSView {
 
     // MARK: Mouse
 
-    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func mouseEntered(with event: NSEvent) {
+        guard window?.ignoresMouseEvents != true else { return }
+        setHover(true)
+    }
     override func mouseExited(with event: NSEvent) { setHover(false) }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -332,9 +424,11 @@ final class PinView: NSView {
 
     // MARK: Parts
 
-    private static func button(_ symbol: String, _ label: String) -> NSButton {
+    private static func button(_ symbol: String, _ label: String, toggle: Bool = false) -> NSButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
         let b = NSButton(image: image ?? NSImage(), target: nil, action: nil)
+        if toggle { b.setButtonType(.pushOnPushOff) }   // VoiceOver reads it as a toggle with its state
+        b.contentTintColor = toggle ? nil : NSColor(white: 1, alpha: 0.92)
         b.isBordered = false
         b.bezelStyle = .regularSquare
         b.toolTip = label
@@ -379,19 +473,28 @@ final class ResizeGrip: NSView {
     private var start: (point: NSPoint, size: NSSize)?
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.85).setStroke()
-        for i in 0 ..< 3 {
-            let p = NSBezierPath()
-            let o = CGFloat(i) * 4 + 4
-            p.move(to: NSPoint(x: bounds.maxX - o - 2, y: 3))
-            p.line(to: NSPoint(x: bounds.maxX - 3, y: o + 1))
-            p.lineWidth = 1.5
-            p.lineCapStyle = .round
-            p.stroke()
+        // White strokes over a dark halo, so the grip shows on light and dark pictures alike.
+        for (color, width) in [(NSColor(white: 0, alpha: 0.55), CGFloat(3.5)), (NSColor(white: 1, alpha: 0.95), CGFloat(1.5))] {
+            color.setStroke()
+            for i in 0 ..< 3 {
+                let p = NSBezierPath()
+                let o = CGFloat(i) * 4 + 5
+                p.move(to: NSPoint(x: bounds.maxX - o - 2, y: 4))
+                p.line(to: NSPoint(x: bounds.maxX - 4, y: o + 2))
+                p.lineWidth = width
+                p.lineCapStyle = .round
+                p.stroke()
+            }
         }
     }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    override func resetCursorRects() {
+        if #available(macOS 15.0, *) {
+            addCursorRect(bounds, cursor: .frameResize(position: .bottomRight, directions: .all))
+        } else {
+            addCursorRect(bounds, cursor: .crosshair)
+        }
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
@@ -415,9 +518,13 @@ final class ResizeGrip: NSView {
 final class CropOverlay: NSView {
     var onDone: ((UnitRect?) -> Void)?
     var onReset: (() -> Void)?
-    private(set) var selection: UnitRect?
+    private(set) var selection: UnitRect? { didSet { doneButton.isEnabled = selection != nil } }
     private var dragStart: CGPoint?
     private let bar = NSStackView()
+    private let doneButton = NSButton(title: "Crop", target: nil, action: nil)
+    /// The aspect ratio of the picture under the overlay; the picture may be letterboxed inside the pin.
+    var pictureAspect: CGFloat = 0 { didSet { needsDisplay = true } }
+    private var picture: CGRect { pictureAspect > 0 ? PinGeometry.aspectFit(pictureAspect, in: bounds) : bounds }
     private let help = NSTextField(labelWithString: "Drag over the part to keep")
 
     override var isFlipped: Bool { true }
@@ -425,11 +532,15 @@ final class CropOverlay: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        let reset = NSButton(title: "Whole Window", target: self, action: #selector(reset))
+        appearance = NSAppearance(named: .darkAqua)
+        let reset = NSButton(title: "Show Whole Window", target: self, action: #selector(reset))
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
-        let done = NSButton(title: "Crop", target: self, action: #selector(done))
+        let done = doneButton
+        done.target = self
+        done.action = #selector(self.done)
         done.keyEquivalent = "\r"
         done.bezelColor = accent
+        done.isEnabled = false
         cancel.keyEquivalent = "\u{1b}"
         for b in [reset, cancel, done] { b.controlSize = .small; b.bezelStyle = .push }
         help.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -454,7 +565,8 @@ final class CropOverlay: NSView {
     }
 
     private func rect(_ u: UnitRect) -> CGRect {
-        CGRect(x: u.x * bounds.width, y: u.y * bounds.height, width: u.width * bounds.width, height: u.height * bounds.height)
+        let p = picture
+        return CGRect(x: p.minX + u.x * p.width, y: p.minY + u.y * p.height, width: u.width * p.width, height: u.height * p.height)
     }
 
     override func layout() {
@@ -489,7 +601,7 @@ final class CropOverlay: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let a = dragStart else { return }
         let b = convert(event.locationInWindow, from: nil)
-        if let u = Crop.unitRect(from: a, to: b, in: bounds, minPoints: 4) { selection = u }
+        if let u = Crop.unitRect(from: a, to: b, in: picture, minPoints: 4) { selection = u }
         needsDisplay = true
     }
 
@@ -497,7 +609,7 @@ final class CropOverlay: NSView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 36, 76: done()
+        case 36, 76: if selection != nil { done() }
         case 53: cancel()
         default: super.keyDown(with: event)
         }
@@ -508,7 +620,7 @@ final class CropOverlay: NSView {
     /// For the snapshot build.
     func demoSelect(_ u: UnitRect) { selection = u; needsDisplay = true }
 
-    @objc private func done() { onDone?(selection) }
+    @objc private func done() { guard selection != nil else { return }; onDone?(selection) }
     @objc private func cancel() { onDone?(nil) }
     @objc private func reset() { onReset?() }
 }

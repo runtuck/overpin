@@ -96,11 +96,11 @@ struct SettingsView: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Shortcuts") {
-                Toggle("Pin the front window  \(Shortcuts.pinFront.label)", isOn: $store.file.app.pinHotkey)
+                Toggle(isOn: $store.file.app.pinHotkey) { ShortcutLabel(text: "Pin the front window", keys: Shortcuts.pinFront.label) }
                 if state.pinHotkeyTaken && store.settings.pinHotkey {
                     Text("Another app already uses \(Shortcuts.pinFront.label).").font(.callout).foregroundStyle(.secondary)
                 }
-                Toggle("Turn off click-through on all pins  \(Shortcuts.clickThroughOff.label)", isOn: $store.file.app.clickThroughHotkey)
+                Toggle(isOn: $store.file.app.clickThroughHotkey) { ShortcutLabel(text: "Turn off click-through on all pins", keys: Shortcuts.clickThroughOff.label) }
                 Text(state.clickThroughHotkeyTaken && store.settings.clickThroughHotkey
                      ? "Another app already uses \(Shortcuts.clickThroughOff.label)."
                      : "Click-through pins let clicks pass to the window underneath, so you can’t hover them. This gets them back.")
@@ -156,7 +156,7 @@ struct SettingsView: View {
                     Link("GitHub", destination: URL(string: "https://github.com/runtuck/overpin")!).foregroundStyle(Theme.accent)
                 }
                 .font(.callout)
-                Text("Frames stay in memory and are never recorded, saved or sent. Overpin’s only network request is the update check, to GitHub.")
+                Text("Frames stay in memory and are never recorded, saved or sent. The only network request is the update check, to GitHub.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -214,9 +214,9 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if state.mode == .welcome && !state.screenGranted {
+            if state.mode == .welcome {
                 WelcomeStep(symbol: "pin", text: "Press \(Shortcuts.pinFront.label) to pin the window in front of you. It floats above everything, live.")
-                WelcomeStep(symbol: "cursorarrow.rays", text: "Hover a pin for opacity, crop and click-through. Click it to jump to the original.")
+                WelcomeStep(symbol: "cursorarrow.rays", text: "Hover a pin for opacity, crop and click-through (or hold Option and scroll to fade it). Click it to jump to the original.")
                 WelcomeStep(symbol: "menubar.arrow.up.rectangle", text: "Everything else is in the pin icon in the menu bar.")
             }
             if state.screenGranted {
@@ -238,13 +238,15 @@ struct SettingsView: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Reopen Overpin") { reopen() }
+                    Button("Reopen Overpin") { reopen() }.buttonStyle(.borderless)
                     Button("Open System Settings") { ScreenPermission.openSettings() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 }
             } else {
+                Text("To pin a window, Overpin needs Screen Recording. Frames stay in memory and are never recorded, saved or sent.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Pin a Window") {
+                    Button("Allow Screen Recording…") {
                         state.asked = true
                         if !ScreenPermission.request() { ScreenPermission.openSettings() }
                         state.refresh()
@@ -253,8 +255,6 @@ struct SettingsView: View {
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
                 }
-                Text("Overpin asks for Screen Recording to show a live copy of a window. Frames stay in memory and are never saved.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -304,10 +304,25 @@ struct AccentSwitch: ToggleStyle {
                 Capsule().fill(configuration.isOn ? Theme.accent : Color.primary.opacity(0.18)).frame(width: 38, height: 22)
                 Circle().fill(.white).shadow(color: .black.opacity(0.25), radius: 1, y: 1).frame(width: 18, height: 18).padding(2)
             }
-            .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+            .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
             .onTapGesture { configuration.isOn.toggle() }
         }
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+}
+
+/// A setting's name with its shortcut set apart in a keycap, so the two never run together.
+struct ShortcutLabel: View {
+    let text: String
+    let keys: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text)
+            Text(keys).font(.callout.monospaced()).padding(.horizontal, 6).padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+                .accessibilityLabel(keys)
+        }
     }
 }
 

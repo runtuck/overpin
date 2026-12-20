@@ -84,7 +84,16 @@ do {
     let off = PinGeometry.keepOnScreen(CGRect(x: 1400, y: -50, width: 300, height: 200), visible: visible)
     check(visible.contains(off) && off.size == CGSize(width: 300, height: 200), "kept on screen: \(off)")
     let bigger = PinGeometry.keepOnScreen(CGRect(x: 0, y: 0, width: 3000, height: 2000), visible: visible)
-    check(bigger.size == visible.size, "bigger than the screen is shrunk")
+    check(visible.contains(bigger) && near(bigger.width / bigger.height, 1.5, 0.01), "bigger than the screen is shrunk, keeping its shape: \(bigger)")
+    let tallR = PinGeometry.resize(CGSize(width: 1400, height: 100), aspect: 0.25, screen: screen)
+    check(tallR.height <= 900 && near(tallR.width / tallR.height, 0.25, 0.02), "a tall picture keeps its shape at screen height: \(tallR)")
+    let wideR = PinGeometry.resize(CGSize(width: 130, height: 10), aspect: 20, screen: screen)
+    check(near(wideR.width / wideR.height, 20, 0.5) && wideR.width <= 1440, "a very wide picture keeps its shape: \(wideR)")
+    let fitW = PinGeometry.aspectFit(2, in: CGRect(x: 0, y: 0, width: 400, height: 400))
+    check(fitW == CGRect(x: 0, y: 100, width: 400, height: 200), "letterbox a wide picture: \(fitW)")
+    let fitT = PinGeometry.aspectFit(0.5, in: CGRect(x: 0, y: 0, width: 400, height: 400))
+    check(fitT == CGRect(x: 100, y: 0, width: 200, height: 400), "pillarbox a tall picture: \(fitT)")
+    check(PinGeometry.aspectFit(0, in: visible) == visible, "no aspect: whole bounds")
 
     let px = PinGeometry.capturePixels(pinSize: CGSize(width: 400, height: 225), backingScale: 2, source: CGSize(width: 1200, height: 675), sourceScale: 2)
     check(px.width == 800 && px.height == 450, "capture at pin size on Retina: \(px)")
@@ -125,6 +134,12 @@ do {
     check(!v(true, false, true, false, false), "hidden by you stays hidden")
     check(!v(false, true, true, true, false), "Hide All hides everything")
     check(v(true, true, false, true, true), "a pin being cropped stays up")
+    let left = CGRect(x: 0, y: 0, width: 1440, height: 900), right = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+    check(Visibility.onFullScreenDisplay(CGRect(x: 1600, y: 100, width: 400, height: 300), fullScreenDisplays: [right]), "pin on the full-screen display")
+    check(!Visibility.onFullScreenDisplay(CGRect(x: 100, y: 100, width: 400, height: 300), fullScreenDisplays: [right]), "pin on the other display stays")
+    check(!Visibility.onFullScreenDisplay(CGRect(x: 100, y: 100, width: 400, height: 300), fullScreenDisplays: []), "no full-screen app")
+    check(Visibility.onFullScreenDisplay(CGRect(x: 100, y: 100, width: 400, height: 300), fullScreenDisplays: [left, right]), "both displays full screen")
+    check(SourceWatch.missesToClose >= 2, "one missed window check never closes a pin")
 }
 
 // MARK: - Window list
@@ -167,6 +182,10 @@ do {
     check(WindowFilter.match(bundleID: "b", title: "Three", in: saved) == nil, "ambiguous: not restored")
     check(WindowFilter.match(bundleID: "c", title: "Renamed", in: saved)?.id == 32, "only window of that app")
     check(WindowFilter.match(bundleID: "z", title: "One", in: saved) == nil, "app not running")
+    let browser = [w(40, bundle: "web", title: "Build #482 · Dashboard"), w(41, bundle: "web", title: "Inbox (3)")]
+    check(WindowFilter.match(bundleID: "web", title: "Build #482", in: browser)?.id == 40, "restore a window whose title grew")
+    check(WindowFilter.match(bundleID: "web", title: "inbox (3) - mail", in: browser)?.id == 41, "restore a window whose title shrank, any case")
+    check(WindowFilter.match(bundleID: "web", title: "b", in: browser) == nil, "too short to guess")
 }
 
 // MARK: - Source state and limits
