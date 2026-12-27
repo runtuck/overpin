@@ -17,9 +17,11 @@ enum Sources {
     }
 
     /// The window server's current view of one window: nil when it no longer exists.
+    /// Reads the full list: `.optionIncludingWindow` on its own returns nothing for a window that is off screen
+    /// (minimized, app hidden, another Space, Stage Manager set aside), which would close the pin instead of pausing it.
     static func current(_ id: CGWindowID) -> WindowInfo? {
-        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]] else { return nil }
-        return list.compactMap(info).first { $0.id == id }
+        guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return list.lazy.compactMap(info).first { $0.id == id }
     }
 
     private static func info(_ d: [String: Any]) -> WindowInfo? {
