@@ -238,8 +238,9 @@ struct SettingsView: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Reopen Overpin") { reopen() }.buttonStyle(.borderless)
+                    Button("Reopen Overpin") { reopen() }.buttonStyle(.borderless).accessibilityLabel("Reopen Overpin")
                     Button("Open System Settings") { ScreenPermission.openSettings() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        .accessibilityLabel("Open System Settings")
                 }
             } else {
                 Text("To pin a window, Overpin needs Screen Recording. Frames stay in memory and are never recorded, saved or sent.")
@@ -247,6 +248,7 @@ struct SettingsView: View {
                 HStack {
                     // Works even if macOS stays silent (it only prompts once; after a "no" it says nothing).
                     Button("Open System Settings") { state.asked = true; ScreenPermission.openSettings() }
+                        .accessibilityLabel("Open System Settings")
                     Spacer()
                     Button("Allow Screen Recording…") {
                         state.asked = true
@@ -256,6 +258,7 @@ struct SettingsView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
+                    .accessibilityLabel("Allow Screen Recording")
                 }
             }
         }

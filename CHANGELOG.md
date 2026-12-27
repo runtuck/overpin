@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1
+
+Fixes from the first live test.
+
+- A pin now shows **Paused** with its last frame when the original window is minimized, its app is hidden, it is on another Space or Stage Manager sets it aside. Before, the pin closed as if the window were gone. With Stage Manager on, this also closed the first pin when you opened a second window in the same app.
+- With Stage Manager, a pin no longer takes the odd shape of the side-strip thumbnail while its window is set aside.
+- The welcome and Screen Recording windows now open on the desktop you are on, so **Pin Front Window** from the menu always shows them when Screen Recording is not allowed yet.
+- Clearer VoiceOver names for the buttons in the welcome and Screen Recording windows.
+
 ## 1.0.0
 
 First release.

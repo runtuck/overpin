@@ -282,6 +282,17 @@ enum SourceWatch {
     /// A pin closes only when its window is missing on two checks in a row (one failed window-list read is not enough).
     static let missesToClose = 2
 
+    /// Stage Manager reports a set-aside window at its thumbnail's size in the side strip (about 80 x 100 points),
+    /// in a different shape. Real windows are almost never that small, so a window that suddenly shrinks below
+    /// `thumbnailSide` on both sides from at least twice that is treated as set aside: the pin keeps its shape and
+    /// shows Paused instead of taking the thumbnail's shape.
+    static let thumbnailSide: CGFloat = 160
+
+    static func looksSetAside(was: CGSize, now: CGSize) -> Bool {
+        now.width < thumbnailSide && now.height < thumbnailSide
+            && was.width >= thumbnailSide * 2 && was.height >= thumbnailSide
+    }
+
     static func looksBlank(_ samples: [Double]) -> Bool {
         samples.count >= 8 && samples.allSatisfy { $0 < 0.03 }
     }

@@ -357,6 +357,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         settingsState.mode = mode
         settingsState.refresh()
         login.read()
+        // A window left open on another desktop would be brought forward there, out of sight: open a fresh one here.
+        // (Only reached when the front app is not full screen, so this never lands on a full-screen Space.)
+        if let w = settingsWindow, !w.isOnActiveSpace {
+            w.delegate = nil
+            w.orderOut(nil)
+            settingsWindow = nil
+        }
         if settingsWindow == nil {
             let view = SettingsView(store: store, pins: pins, updater: updater, login: login, state: settingsState,
                                     pick: { [weak self] id in

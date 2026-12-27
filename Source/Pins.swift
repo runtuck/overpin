@@ -192,6 +192,11 @@ final class Pin: PinViewDelegate {
             return
         }
         misses = 0
+        if let now, SourceWatch.looksSetAside(was: source.frame.size, now: now.frame.size) {
+            // Set aside by Stage Manager: keep the real size, show Paused until the window is back.
+            if state != .paused { state = .paused; updatePaused() }
+            return
+        }
         if let now {
             let resized = abs(now.frame.width - source.frame.width) > 0.5 || abs(now.frame.height - source.frame.height) > 0.5
             let title = now.title.isEmpty ? source.title : now.title

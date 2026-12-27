@@ -197,6 +197,10 @@ do {
     check(SourceWatch.looksBlank(Array(repeating: 0.0, count: 16)), "all black looks blank")
     check(!SourceWatch.looksBlank(Array(repeating: 0.0, count: 15) + [0.5]), "one bright sample: not blank")
     check(!SourceWatch.looksBlank([0, 0, 0]), "too few samples")
+    check(SourceWatch.looksSetAside(was: CGSize(width: 600, height: 450), now: CGSize(width: 83, height: 100)), "Stage Manager thumbnail: set aside")
+    check(!SourceWatch.looksSetAside(was: CGSize(width: 600, height: 450), now: CGSize(width: 500, height: 400)), "ordinary resize: not set aside")
+    check(!SourceWatch.looksSetAside(was: CGSize(width: 200, height: 200), now: CGSize(width: 150, height: 150)), "small window shrinking a bit: not set aside")
+    check(!SourceWatch.looksSetAside(was: CGSize(width: 600, height: 450), now: CGSize(width: 140, height: 900)), "tall narrow window: not set aside")
     check(PinLimits.canAdd(current: 5) && !PinLimits.canAdd(current: 6), "up to 6 pins")
 }
 
